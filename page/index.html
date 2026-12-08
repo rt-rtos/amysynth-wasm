@@ -91,6 +91,7 @@
         <option value="60">60 ms</option><option value="100" selected>100 ms</option>
         <option value="160">160 ms</option><option value="300">300 ms</option></select></label>
       <label class="dim"><input type="checkbox" id="mute"> mute</label>
+      <label class="dim" id="ctrlShowLbl" hidden title="The control module is an early prototype; its hardware and controls will change. Off, the firmware runs with no module attached."><input type="checkbox" id="ctrlShow"> control module (prototype)</label>
     </div>
     <div class="load" title="Render load from a cost model: measured per-oscillator, unison and FX costs, some guesses, no event parsing or patch-load spikes. A relative meter, not a measurement of the chip.">
       <span id="led"></span>
@@ -402,14 +403,27 @@ $('ctrlLink').onchange = () => {
   $('ctrlSec').classList.toggle('off', !on);
   queue(`mlink ${on ? 1 : 0}`);
 };
+/* Opt-in: off, the section is hidden, its keys do nothing and the firmware
+ * sees no module (mlink 0). The choice is kept in localStorage. */
+let ctrlEnabled = false;
+try { ctrlEnabled = localStorage.getItem('ctrlModule') === '1'; } catch (e) { /* storage blocked: stays off */ }
+$('ctrlShow').checked = ctrlEnabled;
+function syncCtrlLink() { queue(`mlink ${ctrlEnabled && $('ctrlLink').checked ? 1 : 0}`); }
+$('ctrlShow').onchange = () => {
+  ctrlEnabled = $('ctrlShow').checked;
+  try { localStorage.setItem('ctrlModule', ctrlEnabled ? '1' : '0'); } catch (e) { /* not kept */ }
+  if (!ctrlEnabled) for (const id of [...mheld]) mpress(id, false);
+  $('ctrlSec').hidden = !(ctrlShown && ctrlEnabled);
+  syncCtrlLink();
+};
 window.addEventListener('keydown', e => {
-  if (!keyActive(e)) return;
+  if (!keyActive(e) || !ctrlEnabled) return;
   if (e.code === 'ArrowUp' || e.code === 'ArrowDown') { mturn(0, e.code === 'ArrowUp' ? 1 : -1); e.preventDefault(); return; }
   if (e.code === 'Comma' || e.code === 'Period') { mturn(1, e.code === 'Period' ? 1 : -1); e.preventDefault(); return; }
   if (e.code in MKEYS) { if (!e.repeat) mpress(MKEYS[e.code], true); e.preventDefault(); }
 });
 window.addEventListener('keyup', e => {
-  if (e.code in MKEYS) { mpress(MKEYS[e.code], false); e.preventDefault(); }
+  if (ctrlEnabled && e.code in MKEYS) { mpress(MKEYS[e.code], false); e.preventDefault(); }
 });
 
 /* ── gamepad ─────────────────────────────────────────────────────────── */
@@ -505,10 +519,16 @@ function paintFrame(g, bytes, S) {
   }
 }
 function drawFrame(bytes) { paintFrame(oled, bytes, 6); }
-/* The module's screen (the same panel). A backend without one hides the section. */
+/* The module's screen (the same panel). A backend without one hides the
+ * section and its checkbox; with one, the checkbox decides (ctrlEnabled). */
 let ctrlShown = null;
 function drawCtrlFrame(bytes) {
-  if (ctrlShown === null) { ctrlShown = !!bytes; $('ctrlSec').hidden = !bytes; }
+  if (ctrlShown === null) {
+    ctrlShown = !!bytes;
+    $('ctrlShowLbl').hidden = !bytes;
+    $('ctrlSec').hidden = !(bytes && ctrlEnabled);
+    if (bytes && !ctrlEnabled) syncCtrlLink();
+  }
   if (bytes && bytes.length) paintFrame(ctrlOled, bytes, 3);
 }
 
@@ -689,6 +709,7 @@ $('restart').onclick = async () => {
   for (const id of [...mheld]) { mheld.delete(id); mEl[id].classList.remove('down'); }
   $('ctrlLink').checked = true; $('ctrlSec').classList.remove('off');
   apply(st);
+  if (ctrlShown && !ctrlEnabled) syncCtrlLink();   /* a reboot reattaches the module */
 };
 $('shot').onclick = () => $('oled').toBlob(b => saveBlob(b, 'oled.png'));
 $('savelog').onclick = async () => saveBlob(new Blob([await backend.log()], { type: 'text/plain' }), 'session.log');
