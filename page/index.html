@@ -20,10 +20,6 @@
           display:flex; align-items:center; justify-content:center; cursor:ns-resize; position:relative; }
   .knob.down { border-color:var(--a); }
   .knob i { position:absolute; width:4px; height:18px; top:6px; left:28px; background:var(--a); border-radius:2px; transform-origin:2px 26px; }
-  .knob small { position:absolute; bottom:4px; left:0; right:0; text-align:center; color:var(--dim); font-size:11px; }
-  #ctrlOled { width:100%; max-width:384px; aspect-ratio:2 / 1; image-rendering:pixelated; background:#000; border-radius:4px; }
-  .cpad { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:8px; margin-top:10px; align-items:center; max-width:560px; }
-  #ctrlSec.off .cpad { opacity:.45; }
   .chords { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .chords button { font-size:11px; padding:2px 6px; }
   #console { height:220px; overflow:auto; white-space:pre-wrap; color:var(--text); background:#101216; padding:6px; border-radius:4px; }
@@ -45,7 +41,7 @@
   details[open] > summary { margin-bottom:6px; }
   .bad { color:var(--bad); }
   .load { display:flex; align-items:center; gap:8px; margin-top:10px; }
-  #oled, #ctrlOled, .pad, .cpad, .knob { touch-action:none; }
+  #oled, .pad, .knob { touch-action:none; }
   #led { width:12px; height:12px; border-radius:50%; background:#333; box-shadow:0 0 6px #000 inset; }
   .meter { position:relative; flex:1; max-width:320px; height:8px; background:#101216; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
   #loadAvg { position:absolute; left:0; top:0; bottom:0; width:0; background:var(--a); }
@@ -91,7 +87,6 @@
         <option value="60">60 ms</option><option value="100" selected>100 ms</option>
         <option value="160">160 ms</option><option value="300">300 ms</option></select></label>
       <label class="dim"><input type="checkbox" id="mute"> mute</label>
-      <label class="dim" id="ctrlShowLbl" hidden title="The control module is an early prototype; its hardware and controls will change. Off, the firmware runs with no module attached."><input type="checkbox" id="ctrlShow"> control module (prototype)</label>
     </div>
     <div class="load" title="Render load from a cost model: measured per-oscillator, unison and FX costs, some guesses, no event parsing or patch-load spikes. A relative meter, not a measurement of the chip.">
       <span id="led"></span>
@@ -104,15 +99,6 @@
     <div class="facts bad" id="err"></div>
   </section>
   <div>
-    <section id="ctrlSec" tabindex="-1">
-      <h2>CONTROL MODULE <span>- the H2 module's screen and controls, through the firmware's scheme layer</span></h2>
-      <canvas id="ctrlOled" width="384" height="192"></canvas>
-      <div class="cpad" id="cpad"></div>
-      <div class="row">
-        <label class="dim"><input type="checkbox" id="ctrlLink" checked> attached</label>
-        <span class="dim">keys 7 8 9 0 are buttons 1-4; Up / Down turns A, &lt; &gt; turns B; A and S push them; wheel over a knob turns it</span>
-      </div>
-    </section>
     <section>
       <h2>INPUT</h2>
       <table>
@@ -320,111 +306,7 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => {
   if (e.code in KEYS) { press(KEYS[e.code], false); e.preventDefault(); }
 });
-window.addEventListener('blur', () => { for (const id of [...held]) press(id, false); for (const id of [...mheld]) mpress(id, false); });
-
-/* ── control module ──────────────────────────────────────────────────────
- * The H2 module's four buttons, two encoders with push and its screen. Its
- * events go to the firmware as the UART's INPUT frames do (mkey, menc), the
- * screen comes back drawn by the module's own renderer. Button indices as
- * on the wire: 0-3 panel, 4 encoder A push, 5 encoder B push. */
-const MKEYS = { Digit7: 0, Digit8: 1, Digit9: 2, Digit0: 3, KeyA: 4, KeyS: 5 };
-const mheld = new Set(), mEl = {}, mPointerHeld = new Map();
-const cpad = $('cpad');
-function mpress(id, down) {
-  if (down === mheld.has(id)) return;
-  if (down) mheld.add(id); else mheld.delete(id);
-  mEl[id].classList.toggle('down', down);
-  if (!down) mEl[id].classList.remove('latched');
-  queue(`mkey ${id} ${down ? 'down' : 'up'}`);
-}
-const mAngle = [0, 0], mKnob = [];
-function mturn(enc, steps) {
-  if (!steps) return;
-  mAngle[enc] += steps * 15;
-  mKnob[enc].firstChild.style.transform = `rotate(${mAngle[enc]}deg)`;
-  queue(`menc ${enc} ${steps}`);
-}
-function mPointerRelease(e) {
-  if (!mPointerHeld.has(e.pointerId)) return;
-  const id = mPointerHeld.get(e.pointerId);
-  mPointerHeld.delete(e.pointerId);
-  if (![...mPointerHeld.values()].includes(id)) mpress(id, false);
-}
-window.addEventListener('pointerup', mPointerRelease);
-window.addEventListener('pointercancel', mPointerRelease);
-for (const [label, key, id] of [['1', '7', 0], ['2', '8', 1], ['3', '9', 2], ['4', '0', 3]]) {
-  const d = document.createElement('div');
-  d.className = 'key'; d.innerHTML = `${label}<small>${key}</small>`;
-  cpad.appendChild(d); mEl[id] = d;
-  d.addEventListener('pointerdown', e => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    if (d.setPointerCapture) d.setPointerCapture(e.pointerId);
-    mPointerHeld.set(e.pointerId, id);
-    mpress(id, true);
-  });
-  d.addEventListener('contextmenu', e => {
-    e.preventDefault();
-    if ([...mPointerHeld.values()].includes(id)) return;
-    mpress(id, !mheld.has(id));
-    d.classList.toggle('latched', mheld.has(id));
-  });
-}
-/* The two knobs: drag turns (one detent per 16 px, up = clockwise), a tap is
- * the push, the wheel over one turns it. */
-for (const [enc, label, push] of [[0, 'A', 4], [1, 'B', 5]]) {
-  const wrap = document.createElement('div');
-  wrap.innerHTML = `<div class="knob"><i></i><small>${label}</small></div>`;
-  cpad.appendChild(wrap);
-  const k = wrap.firstChild;
-  mKnob[enc] = k; mEl[push] = k;
-  let drag = null;
-  k.addEventListener('pointerdown', e => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    k.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, y: e.clientY, moved: false };
-  });
-  k.addEventListener('pointermove', e => {
-    if (!drag || e.pointerId !== drag.id) return;
-    const steps = Math.trunc((drag.y - e.clientY) / 16);
-    if (steps) { drag.moved = true; drag.y -= steps * 16; mturn(enc, steps); }
-  });
-  k.addEventListener('pointerup', e => {
-    if (!drag || e.pointerId !== drag.id) return;
-    if (!drag.moved) { mpress(push, true); mpress(push, false); }
-    drag = null;
-  });
-  k.addEventListener('pointercancel', () => { drag = null; });
-  k.addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); mturn(enc, e.deltaY > 0 ? 1 : -1); }, { passive: false });
-}
-$('ctrlLink').onchange = () => {
-  const on = $('ctrlLink').checked;
-  $('ctrlSec').classList.toggle('off', !on);
-  queue(`mlink ${on ? 1 : 0}`);
-};
-/* Opt-in: off, the section is hidden, its keys do nothing and the firmware
- * sees no module (mlink 0). The choice is kept in localStorage. */
-let ctrlEnabled = false;
-try { ctrlEnabled = localStorage.getItem('ctrlModule') === '1'; } catch (e) { /* storage blocked: stays off */ }
-$('ctrlShow').checked = ctrlEnabled;
-function syncCtrlLink() { queue(`mlink ${ctrlEnabled && $('ctrlLink').checked ? 1 : 0}`); }
-$('ctrlShow').onchange = () => {
-  ctrlEnabled = $('ctrlShow').checked;
-  try { localStorage.setItem('ctrlModule', ctrlEnabled ? '1' : '0'); } catch (e) { /* not kept */ }
-  if (!ctrlEnabled) for (const id of [...mheld]) mpress(id, false);
-  $('ctrlSec').hidden = !(ctrlShown && ctrlEnabled);
-  syncCtrlLink();
-};
-window.addEventListener('keydown', e => {
-  if (!keyActive(e) || !ctrlEnabled) return;
-  if (e.code === 'ArrowUp' || e.code === 'ArrowDown') { mturn(0, e.code === 'ArrowUp' ? 1 : -1); e.preventDefault(); return; }
-  if (e.code === 'Comma' || e.code === 'Period') { mturn(1, e.code === 'Period' ? 1 : -1); e.preventDefault(); return; }
-  if (e.code in MKEYS) { if (!e.repeat) mpress(MKEYS[e.code], true); e.preventDefault(); }
-});
-window.addEventListener('keyup', e => {
-  if (ctrlEnabled && e.code in MKEYS) { mpress(MKEYS[e.code], false); e.preventDefault(); }
-});
+window.addEventListener('blur', () => { for (const id of [...held]) press(id, false); });
 
 /* ── gamepad ─────────────────────────────────────────────────────────── */
 const gpPrev = {};
@@ -507,7 +389,7 @@ function followView(v) {
 loadHelp();
 
 /* ── OLED ────────────────────────────────────────────────────────────── */
-const oled = $('oled').getContext('2d'), ctrlOled = $('ctrlOled').getContext('2d');
+const oled = $('oled').getContext('2d');
 /* u8g2 full buffer, vertical_top_lsb: byte (y>>3)*128 + x, bit y&7. Rows
  * 0..15 yellow, the rest blue, like the dual-colour panel; S px per dot. */
 function paintFrame(g, bytes, S) {
@@ -519,18 +401,6 @@ function paintFrame(g, bytes, S) {
   }
 }
 function drawFrame(bytes) { paintFrame(oled, bytes, 6); }
-/* The module's screen (the same panel). A backend without one hides the
- * section and its checkbox; with one, the checkbox decides (ctrlEnabled). */
-let ctrlShown = null;
-function drawCtrlFrame(bytes) {
-  if (ctrlShown === null) {
-    ctrlShown = !!bytes;
-    $('ctrlShowLbl').hidden = !bytes;
-    $('ctrlSec').hidden = !(bytes && ctrlEnabled);
-    if (bytes && !ctrlEnabled) syncCtrlLink();
-  }
-  if (bytes && bytes.length) paintFrame(ctrlOled, bytes, 3);
-}
 
 /* ── load meter ──────────────────────────────────────────────────────────
  * Each answer carries the cost model's mean and max over its blocks, in % of
@@ -643,7 +513,6 @@ function apply(st) {
     $('record').textContent = '';
   }
   if (st.frame) drawFrame(bytesOf(st.frame));
-  drawCtrlFrame(st.ctrlFrame ? bytesOf(st.ctrlFrame) : null);
   followView(st.view);
   showLoad(st.load);
   /* An import's per-line acks ("P< ok d <n>") stay out of the console view. */
@@ -706,10 +575,7 @@ $('restart').onclick = async () => {
   try { st = await backend.restart(); } catch (e) { $('err').textContent = String(e.message || e); return; }
   $('record').textContent = ''; $('err').textContent = '';
   for (const id of [...held]) { held.delete(id); keyEl[id].classList.remove('down'); }
-  for (const id of [...mheld]) { mheld.delete(id); mEl[id].classList.remove('down'); }
-  $('ctrlLink').checked = true; $('ctrlSec').classList.remove('off');
   apply(st);
-  if (ctrlShown && !ctrlEnabled) syncCtrlLink();   /* a reboot reattaches the module */
 };
 $('shot').onclick = () => $('oled').toBlob(b => saveBlob(b, 'oled.png'));
 $('savelog').onclick = async () => saveBlob(new Blob([await backend.log()], { type: 'text/plain' }), 'session.log');

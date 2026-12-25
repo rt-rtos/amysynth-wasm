@@ -96,7 +96,6 @@ set(CF_INC ${R}/stubs ${HOST} ${R}/config ${AMY} ${SC} ${SC}/include
     ${FW}/components/usb_audio/include ${FW}/components/wireless/include
     ${FW}/components/diagnostics/include ${FW}/components/my_buttons/include
     ${FW}/components/harness/include ${FW}/components/project_xfer/include
-    ${FW}/components/ext_ctrl_proto/include
     ${FW}/main ${U8})
 # Source paths in assert messages (__FILE__) ship in the wasm: keep them
 # relative to the firmware or to this repo. The first map covers the AMY
@@ -209,7 +208,7 @@ set(PRELOAD --preload-file ${DRUMS}@${DRUMS_AT})
 set(LF -lm -sMODULARIZE=1 -sEXPORT_NAME=createHostsim -sALLOW_MEMORY_GROWTH=1
     -sINITIAL_MEMORY=64MB -sSTACK_SIZE=${HOSTSIM_WASM_STACK} --no-entry
     -sINCOMING_MODULE_JS_API=wasmBinary,getPreloadedPackage,locateFile,print,printErr
-    -sEXPORTED_FUNCTIONS=_hs_boot,_hs_step,_hs_json,_hs_json_len,_hs_frame,_hs_frame_len,_hs_audio,_hs_audio_len,_hs_ctrl_frame,_hs_ctrl_frame_len,_malloc,_free,${LAB_EXPORTS})
+    -sEXPORTED_FUNCTIONS=_hs_boot,_hs_step,_hs_json,_hs_json_len,_hs_frame,_hs_frame_len,_hs_audio,_hs_audio_len,_malloc,_free,${LAB_EXPORTS})
 set(RT FS,HEAPU8,HEAP16,HEAPF64,UTF8ToString,stringToNewUTF8)
 # hs_link(<dir> <outputs> <flags...>): link the module into <dir>/hostsim.js.
 function(hs_link dir outputs)
