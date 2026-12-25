@@ -56,7 +56,7 @@
 #include "core_load.h"
 #include "frame_out.h"
 #include "usb_audio.h"
-#include "ui_ext_scheme.h"
+#include "ui_ext_ctrl.h"
 #include "display_ctrl.h"
 #include "load_model.c"
 
@@ -88,13 +88,13 @@ int64_t esp_timer_get_time(void) { return (int64_t)(s_frames * 1000000u / AMY_SA
 static u8g2_t s_u8g2;
 static bool s_frame_dirty;
 
-bool i2c_u8g2_service(void) { return false; }
+bool i2c_u8g2_reattach_if_back(void) { return false; }
 void display_flush(u8g2_t *u8g2) { (void)u8g2; s_frame_dirty = true; }
 
 /* ── The control module ──────────────────────────────────────────────────
  * The page's module controls enter the firmware where the UART's INPUT
- * frames do, ui_ext_scheme_input(), and its screen is drawn by the module's
- * own renderer from ui_ext_scheme_ctx(): one INPUT frame per block that had
+ * frames do, ui_ext_ctrl_input(), and its screen is drawn by the module's
+ * own renderer from ui_ext_ctrl_render(): one INPUT frame per block that had
  * input, the screen once per step. Detached, the inputs only echo on the
  * module screen, as on the module with no link. */
 static u8g2_t      s_u8g2_ctrl;
@@ -104,18 +104,18 @@ static uint8_t     s_ctrl_buf[128 * 64 / 8];
 static bool        s_ctrl_attached = true;
 static ext_input_t s_ctrl_in;
 static int32_t     s_ctrl_total[2];
-static char        s_ctrl_echo[CTRL_ECHO_LINES][CTRL_ECHO_LEN];
+static char        s_ctrl_echo[CTRL_RECENT_INPUT_LINES][CTRL_RECENT_INPUT_LEN];
 
 static void ctrl_echo(const ext_input_item_t *it)
 {
     memmove(&s_ctrl_echo[1], &s_ctrl_echo[0], sizeof(s_ctrl_echo) - sizeof(s_ctrl_echo[0]));
-    if (it->kind == EXT_IN_ENC) {
-        snprintf(s_ctrl_echo[0], CTRL_ECHO_LEN, "ENC %c %+d", 'A' + it->index, it->value);
+    if (it->kind == EXT_INPUT_ENCODER_DETENTS) {
+        snprintf(s_ctrl_echo[0], CTRL_RECENT_INPUT_LEN, "ENC %c %+d", 'A' + it->index, it->value);
         if (it->index < 2) s_ctrl_total[it->index] += it->value;
     } else if (it->index < 4) {
-        snprintf(s_ctrl_echo[0], CTRL_ECHO_LEN, "BTN %u %s", it->index + 1u, it->value ? "down" : "up");
+        snprintf(s_ctrl_echo[0], CTRL_RECENT_INPUT_LEN, "BTN %u %s", it->index + 1u, it->value ? "down" : "up");
     } else {
-        snprintf(s_ctrl_echo[0], CTRL_ECHO_LEN, "ENC %c push %s", 'A' + (it->index - 4u),
+        snprintf(s_ctrl_echo[0], CTRL_RECENT_INPUT_LEN, "ENC %c push %s", 'A' + (it->index - 4u),
                  it->value ? "down" : "up");
     }
 }
@@ -134,27 +134,27 @@ static void ctrl_attach(bool on)
     if (on == s_ctrl_attached) return;
     s_ctrl_attached = on;
     s_ctrl_in.count = 0;
-    if (!on) ui_ext_scheme_reset();
+    if (!on) ui_ext_ctrl_reset();
 }
 
 /* The pending INPUT frame into the scheme layer, as the ext_ctrl task does. */
 static void ctrl_apply(void)
 {
     if (s_ctrl_in.count == 0) return;
-    if (s_ctrl_attached) ui_ext_scheme_input(&s_ctrl_in);
+    if (s_ctrl_attached) ui_ext_ctrl_input(&s_ctrl_in);
     s_ctrl_in.count = 0;
 }
 
 static void ctrl_draw(void)
 {
-    ext_ctx_t ctx;
-    if (s_ctrl_attached) ui_ext_scheme_ctx(&ctx);
+    ext_screen_t ctx;
+    if (s_ctrl_attached) ui_ext_ctrl_render(&ctx);
     const ctrl_view_t view = {
         .link_up   = s_ctrl_attached,
         .uart_ok   = true,
-        .ctx       = &ctx,
+        .synth_screen = &ctx,
         .enc_total = { s_ctrl_total[0], s_ctrl_total[1] },
-        .echo      = { s_ctrl_echo[0], s_ctrl_echo[1], s_ctrl_echo[2] },
+        .recent_inputs = { s_ctrl_echo[0], s_ctrl_echo[1], s_ctrl_echo[2] },
     };
     display_ctrl_draw_frame(&s_u8g2_ctrl, &view);
 }
@@ -183,7 +183,7 @@ bool usb_audio_peek_levels(size_t n_samples, int32_t *peak_abs,
     *write_idx = s_out_idx;
     return true;
 }
-bool core_load_last(uint8_t busy_pct[CORE_LOAD_NUM_CORES]) { (void)busy_pct; return false; }
+bool core_load_last_window(uint8_t busy_pct[CORE_LOAD_NUM_CORES]) { (void)busy_pct; return false; }
 void dropout_stats_get(dropout_stats_t *out) { memset(out, 0, sizeof *out); }
 
 /* ── Text sinks: console replies and the recorded log ────────────────── */
@@ -257,7 +257,7 @@ static void dispatch_button(int id, harness_btn_act_t act)
     static const char *names[] = { "down", "up", "click", "long" };
     static const button_event_t ev[] = { BUTTON_PRESS_DOWN, BUTTON_PRESS_UP,
                                          BUTTON_SINGLE_CLICK, BUTTON_LONG_PRESS_START };
-    if (id < 0 || id >= MY_BUTTON_MAX || (unsigned)act > HARNESS_BTN_LONG) return;
+    if (id < 0 || id >= MY_BUTTON_COUNT || (unsigned)act > HARNESS_BTN_LONG) return;
     sb_printf(&s_record, "@%u in.btn id=%d act=%s\n", s_block, id, names[act]);
     input_dispatch_button((my_button_id_t)id, ev[act]);
 }
@@ -306,7 +306,7 @@ static void run_command(const char *line)
     capture_begin();
     if (line[0] == 'P' && line[1] == '>') {
         /* Project transfer, as on the device's UART0 reader. */
-        project_xfer_line(line, xfer_reply);
+        project_xfer_handle_request(line, xfer_reply);
     } else {
         harness_exec(&s_hooks, line, reply_to_console);
     }
@@ -325,13 +325,13 @@ typedef struct {
     uint8_t clicks;
     uint32_t down_ms, up_ms;
 } key_state_t;
-static key_state_t s_keys[MY_BUTTON_MAX];
+static key_state_t s_keys[MY_BUTTON_COUNT];
 static long s_enc_accum;
 static uint32_t s_enc_next_ms;
 
 static void key_event(int id, bool down)
 {
-    if (id < 0 || id >= MY_BUTTON_MAX) return;
+    if (id < 0 || id >= MY_BUTTON_COUNT) return;
     key_state_t *k = &s_keys[id];
     uint32_t t = now_ms();
     if (down) {
@@ -352,7 +352,7 @@ static void key_event(int id, bool down)
 static void input_timers(void)
 {
     uint32_t t = now_ms();
-    for (int id = 0; id < MY_BUTTON_MAX; id++) {
+    for (int id = 0; id < MY_BUTTON_COUNT; id++) {
         key_state_t *k = &s_keys[id];
         if (k->down && !k->long_fired && t - k->down_ms >= LONG_PRESS_MS) {
             k->long_fired = true;
@@ -388,7 +388,7 @@ static uint8_t s_ui_phase;
 static double s_load_sum, s_load_max;
 static uint32_t s_load_n;
 
-static void seq_tick_hook(uint32_t tick) { (void)tick; sequencer_core_service_tick(); }
+static void seq_tick_hook(uint32_t tick) { (void)tick; sequencer_core_on_render_tick(); }
 
 /* Renders one block into out (BLOCK_FRAMES stereo frames), or discards it. */
 static void step_block(int16_t *out)
@@ -418,11 +418,11 @@ static void step_block(int16_t *out)
     s_load_sum += cyc;
     if (cyc > s_load_max) s_load_max = cyc;
     s_load_n++;
-    sample_rec_render_tick(b, BLOCK_FRAMES);
-    clip_bounce_render_tick(b, BLOCK_FRAMES);
-    drum_cache_render_service();
+    sample_rec_after_amy_update(b, BLOCK_FRAMES);
+    clip_bounce_after_amy_update(b, BLOCK_FRAMES);
+    drum_cache_count_down_unloads_after_amy_update();
 #if CONFIG_FILTER_SCOPE
-    filter_scope_render_tick();
+    filter_scope_measure_after_amy_update();
 #endif
     g_host_cur_task = s_ui_task;
     if (out) memcpy(out, b, BLOCK_FRAMES * AMY_NCHANS * sizeof(int16_t));
@@ -462,7 +462,7 @@ static void boot(void)
      * no stage applies. Falls back to the bare bounce hook on firmware trees
      * that predate bus_dyn. */
     cfg.amy_external_bus_postprocess_hook = bus_dyn_bus_hook;
-    cfg.amy_external_cv_output_hook = bus_dyn_cv_hook;
+    cfg.amy_external_cv_output_hook = bus_dyn_hit_velocity_cv_hook;
 #else
     cfg.amy_external_bus_postprocess_hook = clip_bounce_bus_hook;
 #endif
@@ -472,7 +472,7 @@ static void boot(void)
 #ifdef AMY_SYNTH_COUNT
     /* The slot map plus the shared LFO synths, one voice id each. */
     cfg.max_synths = AMY_SYNTH_COUNT + 1;
-    cfg.max_voices += LFO_SYNTH_MAX + 1;
+    cfg.max_voices += LFO_SYNTH_COUNT + 1;
 #else
     cfg.max_synths = SYNTH_SLOT_COUNT + 1;
 #endif
@@ -510,7 +510,7 @@ static void boot(void)
 
     s_ui_task = g_host_cur_task;
     synth_ui_init(&s_u8g2);
-    amy_helpers_set_render_task(s_render_task);
+    amy_helpers_forbid_sends_from_task(s_render_task);
     host_pump_drain();
     s_ui_next_ms = now_ms();
 }
@@ -760,8 +760,8 @@ static void step_request(unsigned blocks)
             if (s_ev[k].off != b) continue;
             if (s_ev[k].kind == 'k') key_event(s_ev[k].id, s_ev[k].down);
             else if (s_ev[k].kind == 'e') s_enc_accum += s_ev[k].delta;
-            else if (s_ev[k].kind == 'M') { if (s_ev[k].id >= 0 && s_ev[k].id < 6) ctrl_add(EXT_IN_BTN, (uint8_t)s_ev[k].id, s_ev[k].down); }
-            else if (s_ev[k].kind == 'E') { if (s_ev[k].id >= 0 && s_ev[k].id < 2 && s_ev[k].delta) ctrl_add(EXT_IN_ENC, (uint8_t)s_ev[k].id, s_ev[k].delta); }
+            else if (s_ev[k].kind == 'M') { if (s_ev[k].id >= 0 && s_ev[k].id < 6) ctrl_add(EXT_INPUT_BUTTON_EDGE, (uint8_t)s_ev[k].id, s_ev[k].down); }
+            else if (s_ev[k].kind == 'E') { if (s_ev[k].id >= 0 && s_ev[k].id < 2 && s_ev[k].delta) ctrl_add(EXT_INPUT_ENCODER_DETENTS, (uint8_t)s_ev[k].id, s_ev[k].delta); }
             else if (s_ev[k].kind == 'L') ctrl_attach(s_ev[k].id != 0);
             else { run_command(s_ev[k].cmd); free(s_ev[k].cmd); s_ev[k].cmd = NULL; }
         }

@@ -46,13 +46,13 @@ static double load_model_block_cycles(void)
     }
     for (uint8_t b = 0; b < FX_BUS_COUNT; b++) {
         if (!fx_bus_is_active(b)) continue;
-        const fx_state_t *f = &s_fx[b];
+        const fx_state_t *f = &amy_fx_bus_state[b];
         c += 9000;
-        if (f->reverb_level) c += 165000;
-        if (f->chorus_level) c += 63000;
-        if (f->echo_level)   c += 43000;
+        if (f->reverb_level_pct) c += 165000;
+        if (f->chorus_level_pct) c += 63000;
+        if (f->echo_level_pct)   c += 43000;
         if (f->eq_low_db || f->eq_mid_db || f->eq_high_db) c += 15000;
-        if (f->bus_dist_type) c += 20000;
+        if (f->bus_dist_stage_mask) c += 20000;
     }
     return c;
 }

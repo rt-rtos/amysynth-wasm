@@ -59,55 +59,55 @@ static void tb_printf(tbuf_t *b, const char *fmt, ...)
 
 /* ── Wavetable ───────────────────────────────────────────────────────── */
 
-_Static_assert(WT_KEYS == 3, "the wt parameters cross as three keyframes");
+_Static_assert(WT_KEYFRAME_COUNT == 3, "the wt parameters cross as three keyframes");
 
 #define WT_VELOCITY 0.5f
 #define WT_ATTACK_MS  5u    /* the note's envelope: no clicks at its edges */
 #define WT_RELEASE_MS 30u
 
-static float s_frames[WT_FRAMES * WT_CYCLE];
+static float s_frames[WT_FRAMES * WT_FRAME_SAMPLES];
 static uint32_t s_wt_armed;      /* wt_builder_generation() at the last arm */
 
 static void wt_unpack(const uint8_t *v, uint8_t range, wt_params_t *p)
 {
-    for (int k = 0; k < WT_KEYS; k++) {
+    for (int k = 0; k < WT_KEYFRAME_COUNT; k++) {
         p->shape[k]  = v[k];
-        p->width[k]  = v[3 + k];
+        p->width_pct[k]  = v[3 + k];
         p->bright[k] = v[6 + k];
-        p->sync[k]   = v[9 + k];
-        p->peak[k]   = v[12 + k];
+        p->sync_ratio_tenths[k]   = v[9 + k];
+        p->peak_harmonic[k]   = v[12 + k];
     }
-    p->range = range;
+    p->harmonic_limit_index = range;
     wt_params_clamp(p);
 }
 
 static void wt_pack(const wt_params_t *p, uint8_t *v)
 {
-    for (int k = 0; k < WT_KEYS; k++) {
+    for (int k = 0; k < WT_KEYFRAME_COUNT; k++) {
         v[k]      = p->shape[k];
-        v[3 + k]  = p->width[k];
+        v[3 + k]  = p->width_pct[k];
         v[6 + k]  = p->bright[k];
-        v[9 + k]  = p->sync[k];
-        v[12 + k] = p->peak[k];
+        v[9 + k]  = p->sync_ratio_tenths[k];
+        v[12 + k] = p->peak_harmonic[k];
     }
 }
 
-/* Build the whole table into out[WT_FRAMES * WT_CYCLE]; v is clamped in
- * place. Returns the whole-table scale wt_synth_finish() applied (1.0 when
+/* Build the whole table into out[WT_FRAMES * WT_FRAME_SAMPLES]; v is clamped in
+ * place. Returns the whole-table scale wt_synth_finish_in_place() applied (1.0 when
  * the peak fits). */
 EMSCRIPTEN_KEEPALIVE float lab_wt_table(uint8_t *v, uint8_t range, int16_t *out)
 {
     wt_params_t p;
-    wt_preview_t pv;
+    wt_keyframe_previews_t pv;
     wt_unpack(v, range, &p);
     wt_pack(&p, v);
     wt_synth_build_frames(&p, 0, WT_FRAMES, s_frames);
     float peak = 0.0f;
-    for (int i = 0; i < WT_FRAMES * WT_CYCLE; i++) {
+    for (int i = 0; i < WT_FRAMES * WT_FRAME_SAMPLES; i++) {
         float a = fabsf(s_frames[i]);
         if (a > peak) peak = a;
     }
-    wt_synth_finish(s_frames, out, &pv);
+    memcpy(out, wt_synth_finish_in_place(s_frames, &pv), WT_FRAMES * WT_FRAME_SAMPLES * sizeof *out);
     return peak > 32000.0f ? 32000.0f / peak : 1.0f;
 }
 
@@ -125,7 +125,7 @@ EMSCRIPTEN_KEEPALIVE const char *lab_wt_meta(uint8_t range)
     static char text[160];
     snprintf(text, sizeof text,
              "{\"harmonics\":%u,\"clean_note\":%u,\"frames\":%d,\"cycle\":%d,\"mid_frame\":%d}",
-             wt_synth_harmonics(range), wt_synth_clean_note(range), WT_FRAMES, WT_CYCLE,
+             wt_synth_harmonic_count(range), wt_synth_highest_unaliased_note(range), WT_FRAMES, WT_FRAME_SAMPLES,
              WT_MID_FRAME);
     return text;
 }
@@ -198,14 +198,14 @@ EMSCRIPTEN_KEEPALIVE void lab_wt_apply(const uint8_t *v, uint8_t range)
 
 /* ── FM voice ────────────────────────────────────────────────────────── */
 
-/* LAYOUT of the voice as numbers: algorithm, fb_op, feedback, op_fixed,
- * op_mute, then per operator: targets, ratio, fixed_hz, level, R1..R4,
+/* LAYOUT of the voice as numbers: algorithm, fb_op, feedback, op_fixed_mask,
+ * op_mute_mask, then per operator: targets, ratio, fixed_hz, level, R1..R4,
  * L1..L4, eg_type. Only this file reads it; the page passes it back opaque. */
 #define FM_HEAD    5
 #define FM_PER_OP  13
 #define LAB_FM_N   (FM_HEAD + FM_PER_OP * FM_NUM_OPS)
 
-_Static_assert(FM_FIELD_COARSE == 0 && FM_FIELD_R1 == 3 && FM_FIELD_L1 == 7 && FM_FIELD_FEEDBACK == 11,
+_Static_assert(FM_FIELD_FREQ_COARSE == 0 && FM_FIELD_EG_R1 == 3 && FM_FIELD_EG_L1 == 7 && FM_FIELD_FEEDBACK == 11,
                "the page's field numbers follow fm_field_t");
 
 static int s_fm_base = -1;       /* LAB_SYNTH's control osc once found, -1 before */
@@ -223,8 +223,8 @@ static void voice_from(const double *n, fm_voice_t *v)
     if (v->algorithm == 0u) v->algorithm = 1;       /* row 0 aliases row 1 (fm_voice.h) */
     v->fb_op    = (uint8_t)to_u(n[1], 255);
     v->feedback = (float)n[2];
-    v->op_fixed = (uint8_t)to_u(n[3], 255);
-    v->op_mute  = (uint8_t)to_u(n[4], 255);
+    v->op_fixed_mask = (uint8_t)to_u(n[3], 255);
+    v->op_mute_mask  = (uint8_t)to_u(n[4], 255);
     for (int i = 0; i < FM_NUM_OPS; i++) {
         const double *o = n + FM_HEAD + FM_PER_OP * i;
         v->op_targets[i]  = (uint8_t)to_u(o[0], 255);
@@ -237,7 +237,7 @@ static void voice_from(const double *n, fm_voice_t *v)
         }
         v->op_env[i].eg_type = (uint8_t)to_u(o[12], 255);
     }
-    fm_voice_clamp(v);
+    fm_voice_sanitize(v);
 }
 
 /* false when n is neither 0 (the default voice) nor LAB_FM_N. */
@@ -253,7 +253,7 @@ static void print_voice(tbuf_t *b, const fm_voice_t *v, const char *err)
 {
     fm_graph_view_t g;
     fm_program_t p;
-    fm_slot_trace_t tr[FM_GRAPH_OPS];
+    fm_slot_trace_t tr[FM_NUM_OPS];
     bool custom = v->algorithm == FM_ALGO_CUSTOM;
     int index = custom ? (int)amy_num_algorithms : (int)v->algorithm;
     fm_voice_graph(v, &g);
@@ -261,12 +261,12 @@ static void print_voice(tbuf_t *b, const fm_voice_t *v, const char *err)
         fm_graph_compile(v->op_targets, v->fb_op, &p);      /* clamped voices always compile */
     } else {
         const uint8_t *ops = amy_algorithm_ops(v->algorithm);
-        for (int s = 0; s < FM_NUM_OPS; s++) { p.ops[s] = ops ? ops[s] : 0; p.slot_op[s] = (uint8_t)s; }
+        for (int s = 0; s < FM_NUM_OPS; s++) { p.slot_flags[s] = ops ? ops[s] : 0; p.slot_operator[s] = (uint8_t)s; }
     }
     fm_graph_trace(&p, tr);
 
-    tb_printf(b, "{\"v\":[%u,%u,%.9g,%u,%u", v->algorithm, v->fb_op, (double)v->feedback, v->op_fixed,
-              v->op_mute);
+    tb_printf(b, "{\"v\":[%u,%u,%.9g,%u,%u", v->algorithm, v->fb_op, (double)v->feedback, v->op_fixed_mask,
+              v->op_mute_mask);
     for (int i = 0; i < FM_NUM_OPS; i++) {
         const fm_op_env_t *e = &v->op_env[i];
         tb_printf(b, ",%u,%.9g,%.9g,%.9g,%u,%u,%u,%u,%u,%u,%u,%u,%u", v->op_targets[i],
@@ -281,7 +281,7 @@ static void print_voice(tbuf_t *b, const fm_voice_t *v, const char *err)
     tb_printf(b, ",\"out_bit\":%u,\"ops\":[", FM_OUT_BIT);
     for (int i = 0; i < FM_NUM_OPS; i++) {
         const fm_op_env_t *e = &v->op_env[i];
-        bool fixed = (v->op_fixed & (1u << i)) != 0u;
+        bool fixed = (v->op_fixed_mask & (1u << i)) != 0u;
         uint32_t t_ms[4];
         fm_voice_env_times_ms(e, t_ms);
         tb_printf(b, "%s{\"label\":\"OP%d\",\"fixed\":%s,\"ratio\":%.9g,\"fixed_hz\":%.9g,\"a4_hz\":%.9g,"
@@ -289,16 +289,16 @@ static void print_voice(tbuf_t *b, const fm_voice_t *v, const char *err)
                   "\"targets\":%u}",
                   i ? "," : "", FM_NUM_OPS - i, fixed ? "true" : "false", (double)v->op_ratio[i],
                   (double)v->op_fixed_hz[i], (double)(fixed ? v->op_fixed_hz[i] : FM_A4_HZ * v->op_ratio[i]),
-                  (double)v->op_level[i], (v->op_mute & (1u << i)) ? "true" : "false",
+                  (double)v->op_level[i], (v->op_mute_mask & (1u << i)) ? "true" : "false",
                   e->rate[0], e->rate[1], e->rate[2], e->rate[3],
                   (unsigned)t_ms[0], (unsigned)t_ms[1], (unsigned)t_ms[2], (unsigned)t_ms[3],
-                  e->level[0], e->level[1], e->level[2], e->level[3], g.out_mask[i]);
+                  e->level[0], e->level[1], e->level[2], e->level[3], g.op_targets[i]);
     }
     tb_printf(b, "],\"program\":{\"index\":%d,\"slots\":[", index);
-    for (int s = 0; s < FM_GRAPH_OPS; s++) {
+    for (int s = 0; s < FM_NUM_OPS; s++) {
         tb_printf(b, "%s{\"op\":%u,\"byte\":%u,\"in\":%u,\"out\":%u,\"add\":%s,\"fb\":%s,\"bus1\":%u,\"bus2\":%u}",
-                  s ? "," : "", p.slot_op[s], p.ops[s], tr[s].in_bus, tr[s].out_bus,
-                  tr[s].add ? "true" : "false", tr[s].fb ? "true" : "false", tr[s].bus1, tr[s].bus2);
+                  s ? "," : "", p.slot_operator[s], p.slot_flags[s], tr[s].reads, tr[s].writes,
+                  tr[s].adds ? "true" : "false", tr[s].feedback ? "true" : "false", tr[s].ops_on_bus_one, tr[s].ops_on_bus_two);
     }
     tb_printf(b, "]}}\n");
 }
@@ -347,13 +347,11 @@ EMSCRIPTEN_KEEPALIVE const char *lab_fm_voice(const double *n, int count, const 
         fm_voice_toggle_fixed(&v, (uint8_t)to_u(a0, 255));
     } else if (!strcmp(cmd, "mute")) {
         uint32_t op = to_u(a0, 255);
-        if (op < FM_NUM_OPS) v.op_mute = (uint8_t)(v.op_mute ^ (1u << op));
+        if (op < FM_NUM_OPS) v.op_mute_mask = (uint8_t)(v.op_mute_mask ^ (1u << op));
     } else if (!strcmp(cmd, "algo")) {
         fm_voice_step_algorithm(&v, a0);
     } else if (!strcmp(cmd, "targets")) {
-        fm_route_err_t e;
-        fm_voice_set_op_targets(&v, (uint8_t)to_u(a0, 255), (uint8_t)to_u(a1, 255), &e);
-        err = route_err[e];
+        err = route_err[fm_voice_set_op_targets(&v, (uint8_t)to_u(a0, 255), (uint8_t)to_u(a1, 255))];
     } else if (!strcmp(cmd, "fb")) {
         if (!fm_voice_set_fb_op(&v, (uint8_t)to_u(a0, 255))) err = "INVALID";
     } else {
@@ -407,7 +405,7 @@ EMSCRIPTEN_KEEPALIVE const char *lab_fm_init(const double *n, int count)
     }
     tb_printf(&b, "    },\n    .feedback    = ");
     print_f(&b, v.feedback);
-    tb_printf(&b, ",\n    .op_fixed    = 0x%02X,\n};\n", v.op_fixed);
+    tb_printf(&b, ",\n    .op_fixed_mask    = 0x%02X,\n};\n", v.op_fixed_mask);
     return text;
 }
 
@@ -427,7 +425,7 @@ EMSCRIPTEN_KEEPALIVE void lab_fm_arm(const double *n, int count, const int *adsr
             .release_ms  = adsr[3] < 0 ? 0u : (uint32_t)adsr[3],
             .eg_type     = ENVELOPE_NORMAL,
         };
-        sequencer_core_push_envelope_osc(LAB_SYNTH, sequencer_core_patch_voice_osc(SEQ_PATCH_FM_CUSTOM), &env);
+        sequencer_core_push_eg0_osc(LAB_SYNTH, sequencer_core_patch_voice_osc_or_all(SEQ_PATCH_FM_CUSTOM), &env);
     }
     s_fm_base = -1;
 }
@@ -471,6 +469,6 @@ EMSCRIPTEN_KEEPALIVE void lab_fm_apply(const double *n, int count)
 {
     fm_voice_t v;
     if (!voice_read(n, count, &v)) return;
-    s_fm_voice = v;
-    sequencer_core_fm_voice_changed(FM_PUSH_ALL);
+    fm_custom_voice = v;
+    sequencer_core_fm_voice_changed(FM_PUSH_ALL_WITHOUT_UNSETTING_RATIOS);
 }

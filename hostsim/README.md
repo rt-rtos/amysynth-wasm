@@ -112,7 +112,7 @@ to the step). `quit` ends the program. The `m` lines are the external
 control module's: `mkey` a button edge (index 0-3 the panel buttons, 4 and 5
 the encoder pushes), `menc` detents of encoder 0 or 1, `mlink` attaches or
 detaches the module. They reach the firmware where the UART's INPUT frames
-do (`ui_ext_scheme_input()`), one frame per block that had input; detached,
+do (`ui_ext_ctrl_input()`), one frame per block that had input; detached,
 they only echo on the module screen. Each request is answered on stdout:
 
     ok <json_bytes> <frame_bytes> <audio_bytes>\n<json><frame><audio>

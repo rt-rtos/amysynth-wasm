@@ -8,7 +8,7 @@ void host_pump_drain(void)
     g_host_cur_task = s_pump_task;
     amy_event ev;
     for (;;) {
-        if (s_urgent_drain != NULL && s_urgent_drain()) continue;
+        if (s_try_run_one_urgent_job != NULL && s_try_run_one_urgent_job()) continue;
         if (s_ingest_queue && xQueueReceive(s_ingest_queue, &ev, 0) == pdTRUE) {
             amy_add_event(&ev);
             continue;
