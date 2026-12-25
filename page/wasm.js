@@ -26,7 +26,7 @@ window.EMU_WASM = (() => {
   const meta = name => (document.querySelector(`meta[name="${name}"]`) || {}).content || '';
   const version = meta('firmware-version');
   let mod = null, booting = null, assets = null, log = [], dirty = false, persistent = null;
-  let booted = false, applied = '';
+  let booted = false, restarting = null, applied = '';
   const sync = populate => new Promise((ok, fail) => mod.FS.syncfs(populate, e => (e ? fail(e) : ok())));
 
   async function fetchAssets() {
@@ -68,7 +68,7 @@ window.EMU_WASM = (() => {
   }
 
   setInterval(() => {
-    if (mod && dirty && persistent) { dirty = false; sync(false).catch(e => console.warn(e)); }
+    if (booted && dirty && persistent) { dirty = false; sync(false).catch(e => console.warn(e)); }
   }, 2000);
 
   /* A message handler runs between steps: hs_step() is synchronous. The
@@ -76,7 +76,7 @@ window.EMU_WASM = (() => {
   function labApply(msg) {
     msg = msg || {};
     if (msg.kind !== 'fm' && msg.kind !== 'wt') return null;
-    if (!mod || !booted) return { kind: 'nack', reason: 'power on the device first' };
+    if (!booted) return { kind: 'nack', reason: 'power on the device first' };
     const v = Array.isArray(msg.v) ? msg.v.map(Number) : [];
     if (v.length !== (msg.kind === 'fm' ? 83 : 15)) return { kind: 'nack', reason: 'bad design' };
     if (msg.kind === 'fm') {
@@ -167,7 +167,7 @@ window.EMU_WASM = (() => {
 
   return {
     async step(blocks, lines) {
-      if (!mod) await (booting ||= boot());
+      if (!booted) await (booting ||= boot());
       const p = mod.stringToNewUTF8(lines.join('\n'));
       try {
         if (mod._hs_step(blocks, p) !== 0) throw new Error('hs_step: block count out of range');
@@ -176,23 +176,26 @@ window.EMU_WASM = (() => {
       }
       return answer();
     },
-    async restart() {
-      if (mod && persistent) { try { await sync(false); } catch (e) { console.warn(e); } }
-      mod = null;
-      booting = boot();
-      await booting;
-      return this.step(1, []);
+    restart() {
+      restarting ||= (async () => {
+        if (booting) await booting.catch(() => {});
+        if (booted && persistent) { try { await sync(false); } catch (e) { console.warn(e); } }
+        booting = boot();
+        await booting;
+        return this.step(1, []);
+      })().finally(() => { restarting = null; });
+      return restarting;
     },
     async log() { return log.join('\n') + '\n'; },
     /* The slot file as the firmware's project store wrote it (Pnn.amp in the
      * module filesystem's /proj): the same bytes a board stores. */
     async readProject(slot) {
-      if (!mod) throw new Error('not running');
+      if (!booted) throw new Error('not running');
       return mod.FS.readFile(`/proj/P${String(slot).padStart(2, '0')}.amp`);
     },
     /* Mirror /proj to IndexedDB now instead of on the next 2 s tick. */
     async persist() {
-      if (mod && persistent) await sync(false);
+      if (booted && persistent) await sync(false);
     },
     about,
   };
