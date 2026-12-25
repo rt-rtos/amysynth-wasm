@@ -75,7 +75,7 @@ set(TPL_DIR ${SC}/project/templates)
 set(TPL_C ${B}/gen/project_templates_data.c)
 file(GLOB TPL_PY CONFIGURE_DEPENDS ${TPL_DIR}/*.py)
 file(GLOB_RECURSE TPL_HDRS CONFIGURE_DEPENDS
-    ${SC}/*.h ${DISP}/*.h ${AMY_SRC}/*.h ${FW}/components/project_store/include/*.h)
+    ${SC}/*.h ${DISP}/*/*.h ${AMY_SRC}/*.h ${FW}/components/project_store/include/*.h)
 add_custom_command(OUTPUT ${TPL_C}
     COMMAND python3 gen_templates.py --check-src ${FW}/components --out ${TPL_C}.tmp > /dev/null
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TPL_C}.tmp ${TPL_C}
@@ -91,7 +91,8 @@ set(CF_OPT -O2 -g -std=gnu11)
 set(CF_DEF AMY_WAVETABLE GAMMA9001 AMY_USE_FIXEDPOINT= HOSTSIM
     MALLOC_CAP_SPIRAM=0 MALLOC_CAP_8BIT=0 HOSTSIM_DRUMS="${DRUMS_AT}")
 set(CF_INC ${R}/stubs ${HOST} ${R}/config ${AMY} ${SC} ${SC}/include
-    ${SC}/sequencer_core ${SC}/project ${SC}/synth_ui ${DISP}
+    ${SC}/sequencer_core ${SC}/project ${SC}/synth_ui
+    ${DISP}/screens ${DISP}/overlays ${DISP}/common ${DISP}/panel
     ${FW}/components/seq_clamp ${FW}/components/project_store/include
     ${FW}/components/usb_audio/include ${FW}/components/wireless/include
     ${FW}/components/diagnostics/include ${FW}/components/my_buttons/include
@@ -157,9 +158,8 @@ list(APPEND SC_SRCS ${FW}/components/project_store/project_store.c
 # harness interpreter, the project-transfer core (its UART0 transport,
 # project_xfer_uart.c, is the device's), U8g2.
 file(GLOB UI_SRCS CONFIGURE_DEPENDS ${SC}/synth_ui/*.c)
-file(GLOB DISP_SRCS CONFIGURE_DEPENDS ${DISP}/*.c)
-list(REMOVE_ITEM DISP_SRCS ${DISP}/priv_i2c_u8g2.c ${DISP}/display_flush.c
-                           ${DISP}/display_flush_runs.c)
+file(GLOB DISP_SRCS CONFIGURE_DEPENDS ${DISP}/screens/*.c ${DISP}/overlays/*.c
+     ${DISP}/common/*.c)
 set(HARNESS_C ${FW}/components/harness/harness_exec.c)
 list(APPEND UI_SRCS ${DISP_SRCS} ${FW}/main/input_dispatch.c
     ${FW}/components/usb_audio/usb_audio_watchdog.c ${HARNESS_C}
